@@ -346,6 +346,87 @@ static const char *kPublicKeyPem =
 
 @end
 
+#pragma mark - Vendor UI suppression (runtime swizzle, no file patching)
+
+// The vendor ships an APIClient/ASStatus key overlay and an integrity self-hash
+// of its own __text. Patching that text kills the app seconds after launch, so
+// the gate is suppressed at runtime instead: overlay windows never become key,
+// and vendor "status" controllers are never presented.
+
+static void (*g_orig_makeKeyAndVisible)(id, SEL);
+static void (*g_orig_present)(id, SEL, UIViewController *, BOOL, id);
+static IMP g_noop_imp;
+
+static void cg_noop(id self, SEL _cmd, ...) { }
+
+static BOOL cg_is_vendor_ui(NSString *cls) {
+    if (cls.length == 0) return NO;
+    return [cls containsString:@"APIClientOverlay"] ||
+           [cls containsString:@"ASStatus"] ||
+           [cls containsString:@"LicenseOverlay"] ||
+           [cls containsString:@"KeyOverlay"];
+}
+
+static void cg_makeKeyAndVisible(id self, SEL _cmd) {
+    NSString *cls = NSStringFromClass([self class]);
+    if (cg_is_vendor_ui(cls)) {
+        NSLog(@"[ChapGate] suppressed vendor window %@", cls);
+        if ([self isKindOfClass:[UIWindow class]]) {
+            [(UIWindow *)self setHidden:YES];
+        }
+        return;
+    }
+    g_orig_makeKeyAndVisible(self, _cmd);
+}
+
+static void cg_present(id self, SEL _cmd, UIViewController *vc, BOOL animated, id completion) {
+    NSString *cls = NSStringFromClass([vc class]);
+    if (cg_is_vendor_ui(cls)) {
+        NSLog(@"[ChapGate] suppressed vendor present %@", cls);
+        return;
+    }
+    g_orig_present(self, _cmd, vc, animated, completion);
+}
+
+static void cg_silence_vendor_class(NSString *clsName) {
+    Class cls = NSClassFromString(clsName);
+    if (!cls) return;
+    unsigned int count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    if (!methods) return;
+    if (!g_noop_imp) g_noop_imp = (IMP)cg_noop;
+    for (unsigned int i = 0; i < count; i++) {
+        SEL sel = method_getName(methods[i]);
+        NSString *name = NSStringFromSelector(sel);
+        if ([name hasPrefix:@"show"] || [name containsString:@"Show"]) {
+            method_setImplementation(methods[i], g_noop_imp);
+            NSLog(@"[ChapGate] silenced -[%@ %@]", clsName, name);
+        }
+    }
+    free(methods);
+}
+
+static void cg_install_bypass(void) {
+    @try {
+        Method mk = class_getInstanceMethod([UIWindow class], @selector(makeKeyAndVisible));
+        if (mk) {
+            g_orig_makeKeyAndVisible = (void (*)(id, SEL))method_getImplementation(mk);
+            method_setImplementation(mk, (IMP)cg_makeKeyAndVisible);
+        }
+        Method pres = class_getInstanceMethod([UIViewController class],
+            @selector(presentViewController:animated:completion:));
+        if (pres) {
+            g_orig_present = (void (*)(id, SEL, UIViewController *, BOOL, id))method_getImplementation(pres);
+            method_setImplementation(pres, (IMP)cg_present);
+        }
+        cg_silence_vendor_class(@"ASStatusView");
+        cg_silence_vendor_class(@"ASStatusUDIDAlertView");
+        cg_silence_vendor_class(@"ASClientInfo");
+    } @catch (NSException *e) {
+        NSLog(@"[ChapGate] bypass install failed: %@", e);
+    }
+}
+
 #pragma mark - Boot
 
 static void chapgate_boot(NSString *why) {
@@ -361,6 +442,7 @@ __attribute__((constructor))
 static void chapgate_ctor(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @try {
+            cg_install_bypass();
             UIApplication *app = [UIApplication sharedApplication];
             if (app && app.applicationState != UIApplicationStateBackground) {
                 chapgate_boot(@"already-running");
