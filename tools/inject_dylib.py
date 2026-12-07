@@ -73,7 +73,7 @@ def macho_add_dylib(data, dylib_path):
     return bytes(data)
 
 
-def main(src, dst, dylib):
+def main(src, dst, dylib, carrier=None):
     zin = zipfile.ZipFile(src)
     names = zin.namelist()
     app = find_app(names)
@@ -83,18 +83,21 @@ def main(src, dst, dylib):
     if not exe:
         raise SystemExit("CFBundleExecutable missing in Info.plist")
     exe_path = app + '/' + exe
+    carrier_path = carrier or exe_path
+    if carrier_path not in names:
+        raise SystemExit("carrier not in ipa: " + carrier_path)
     dylib_name = os.path.basename(dylib)
     bundle_dylib = app + '/Frameworks/' + dylib_name
     load_path = '@executable_path/Frameworks/' + dylib_name
 
     blob = open(dylib, 'rb').read()
-    patched = macho_add_dylib(zin.read(exe_path), load_path)
+    patched = macho_add_dylib(zin.read(carrier_path), load_path)
 
     have_fw = any(n.startswith(app + '/Frameworks/') for n in names)
     with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED, allowZip64=True, compresslevel=6) as zout:
         for zi in zin.infolist():
             data = zin.read(zi.filename)
-            if zi.filename == exe_path:
+            if zi.filename == carrier_path:
                 data = patched
             elif zi.filename == bundle_dylib:
                 data = blob
@@ -118,6 +121,6 @@ def main(src, dst, dylib):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         raise SystemExit(__doc__)
-    main(sys.argv[1], sys.argv[2], sys.argv[3])
+    main(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
