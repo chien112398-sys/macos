@@ -304,72 +304,174 @@ static const char *kPublicKeyPem =
         self.window = nil;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            cg_open_menu();
+            cg_open_menu_then_report(1);
         });
     });
 }
 
 #pragma mark - Mod menu
 
-static UIViewController *cg_top_vc(void) {
-    UIWindow *win = nil;
+static void cg_log(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *msg = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSLog(@"[ChapGate] %@", msg);
+    @try {
+        NSString *dir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+        NSString *file = [dir stringByAppendingPathComponent:@"chapgate.log"];
+        NSString *line = [NSString stringWithFormat:@"%@ %@
+", [NSDate date], msg];
+        NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:file]) {
+            NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:file];
+            [fh seekToEndOfFile];
+            [fh writeData:data];
+            [fh closeFile];
+        } else {
+            [data writeToFile:file atomically:YES];
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+static NSArray<UIWindow *> *cg_all_windows(void) {
+    NSMutableArray *out = [NSMutableArray array];
     if (@available(iOS 13.0, *)) {
         for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
             if (![scene isKindOfClass:[UIWindowScene class]]) continue;
             for (UIWindow *w in ((UIWindowScene *)scene).windows) {
-                if (w.isKeyWindow) { win = w; break; }
+                if (w.rootViewController) [out addObject:w];
             }
-            if (win) break;
         }
     }
-    if (!win) {
-        win = [UIApplication sharedApplication].keyWindow;
-    }
+    UIWindow *legacy = [UIApplication sharedApplication].keyWindow;
+    if (legacy && ![out containsObject:legacy]) [out insertObject:legacy atIndex:0];
+    return out;
+}
+
+static UIViewController *cg_top_from(UIWindow *win) {
     UIViewController *vc = win.rootViewController;
     while (vc.presentedViewController) vc = vc.presentedViewController;
     return vc;
 }
 
 static BOOL cg_menu_presented(void) {
-    UIViewController *vc = cg_top_vc();
-    NSString *n = NSStringFromClass([vc class]);
-    return [n containsString:@"CustomMenuController"];
+    for (UIWindow *w in cg_all_windows()) {
+        UIViewController *vc = w.rootViewController;
+        while (vc) {
+            if ([NSStringFromClass([vc class]) containsString:@"CustomMenu"]) return YES;
+            vc = vc.presentedViewController;
+        }
+    }
+    return NO;
 }
 
-static void cg_open_menu(void) {
+static Class cg_find_menu_class(void) {
+    Class c = NSClassFromString(@"CustomMenuController");
+    if (c) return c;
+    int count = objc_getClassList(NULL, 0);
+    if (count <= 0) return Nil;
+    Class *list = (Class *)malloc(sizeof(Class) * count);
+    count = objc_getClassList(list, count);
+    Class found = Nil;
+    for (int i = 0; i < count; i++) {
+        const char *name = class_getName(list[i]);
+        if (name && strstr(name, "CustomMenu")) { found = list[i]; break; }
+    }
+    free(list);
+    return found;
+}
+
+// Fabricate a gesture whose -state returns Began(1) so the vendor hook proceeds.
+static id cg_fake_gesture(void) {
+    static Class fake = Nil;
+    if (!fake) {
+        fake = objc_allocateClassPair([NSObject class], "CGFakeGesture", 0);
+        if (fake) {
+            class_addMethod(fake, NSSelectorFromString(@"state"),
+                imp_implementationWithBlock(^NSInteger(id _self) { return 1; }), "q@:");
+            objc_registerClassPair(fake);
+        }
+    }
+    return fake ? [[fake alloc] init] : nil;
+}
+
+static BOOL cg_try_open_menu(void) {
+    NSArray<UIWindow *> *wins = cg_all_windows();
+    if (wins.count == 0) { cg_log(@"open: no windows"); return NO; }
+    if (cg_menu_presented()) { cg_log(@"open: already presented"); return YES; }
+
+    for (UIWindow *win in wins) {
+        SEL hook = NSSelectorFromString(@"handleCustomMenuGesture:");
+        if (![win respondsToSelector:hook]) continue;
+        id g = cg_fake_gesture();
+        if (!g) continue;
+        @try {
+            NSMethodSignature *sig = [win methodSignatureForSelector:hook];
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            [inv setTarget:win];
+            [inv setSelector:hook];
+            [inv setArgument:&g atIndex:2];
+            [inv invoke];
+            cg_log(@"open: invoked vendor hook on %@", NSStringFromClass([win class]));
+        } @catch (NSException *e) {
+            cg_log(@"open: hook threw %@", e);
+        }
+    }
+    if (cg_menu_presented()) return YES;
+
+    Class cls = cg_find_menu_class();
+    if (!cls) { cg_log(@"open: CustomMenuController class NOT found"); return NO; }
+    UIWindow *win = wins.firstObject;
+    UIViewController *top = cg_top_from(win);
+    if (!top) { cg_log(@"open: top VC nil on %@", NSStringFromClass([win class])); return NO; }
     @try {
-        if (cg_menu_presented()) {
-            NSLog(@"[ChapGate] menu already visible");
-            return;
-        }
-        Class cls = NSClassFromString(@"CustomMenuController");
-        if (!cls) {
-            NSLog(@"[ChapGate] CustomMenuController not found; use 4-finger hold");
-            return;
-        }
-        UIViewController *top = cg_top_vc();
-        if (!top) {
-            NSLog(@"[ChapGate] no top view controller");
-            return;
-        }
         id menu = [[cls alloc] init];
         [menu setValue:@(5) forKey:@"modalPresentationStyle"];
         [menu setValue:@(2) forKey:@"modalTransitionStyle"];
         SEL setDismiss = NSSelectorFromString(@"setDismissHandler:");
         if ([menu respondsToSelector:setDismiss]) {
             void (^noop)(void) = ^{};
-            NSMethodSignature *sig = [menu methodSignatureForSelector:setDismiss];
-            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
-            [inv setTarget:menu];
-            [inv setSelector:setDismiss];
-            [inv setArgument:&noop atIndex:2];
-            [inv invoke];
+            [menu performSelector:setDismiss withObject:noop];
         }
         [top presentViewController:menu animated:NO completion:nil];
-        NSLog(@"[ChapGate] CustomMenuController presented from %@", NSStringFromClass([top class]));
+        cg_log(@"open: presented %@ from %@(%@)", NSStringFromClass(cls),
+               NSStringFromClass([top class]), NSStringFromClass([win class]));
     } @catch (NSException *e) {
-        NSLog(@"[ChapGate] open menu failed: %@", e);
+        cg_log(@"open: present threw %@", e);
+        return NO;
     }
+    return cg_menu_presented();
+}
+
+static void cg_open_menu_then_report(int attempt) {
+    if (cg_menu_presented()) { cg_log(@"menu visible (attempt %d)", attempt); return; }
+    if (cg_try_open_menu()) return;
+    if (attempt < 15) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            cg_open_menu_then_report(attempt + 1);
+        });
+        return;
+    }
+    cg_log(@"menu failed after retries");
+    NSString *info = [NSString stringWithFormat:
+        @"Menu không mở được.
+
+Class: %@
+Windows: %lu
+Hook: %@",
+        cg_find_menu_class() ? @"found" : @"missing",
+        (unsigned long)cg_all_windows().count,
+        [cg_all_windows().firstObject respondsToSelector:NSSelectorFromString(@"handleCustomMenuGesture:")] ? @"yes" : @"no"];
+    UIWindow *alertWin = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    alertWin.windowLevel = UIWindowLevelAlert + 2;
+    UIViewController *root = [[UIViewController alloc] init];
+    alertWin.rootViewController = root;
+    [alertWin makeKeyAndVisible];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"ChapGate" message:info preferredStyle:UIAlertControllerStyleAlert];
+    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [root presentViewController:ac animated:YES completion:nil];
 }
 
 #pragma mark - Heartbeat
