@@ -1,7 +1,5 @@
 //
-//  ChapGate.m
-//  LicenseFlow gate for kgvn (Chap To Pro) — key authentication overlay.
-//  Loaded at app start from @executable_path/Frameworks/ChapGate.dylib.
+//  ChapGate.m — LicenseFlow gate for kgvn (Chap To Pro), v2 defensive boot.
 //
 
 #import <Foundation/Foundation.h>
@@ -13,7 +11,6 @@ static NSString *const kSavedKey = @"chapgate.license.key";
 static const char *kServerUrl = "https://authbo.click";
 static const char *kAppId     = "lefida";
 static const char *kVersion   = "1.0.0";
-// Server RSA-2048 public key (response signature enforcement).
 static const char *kPublicKeyPem =
 "-----BEGIN PUBLIC KEY-----\n"
 "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4NLHduXvxY+3t3ONN9YF\n"
@@ -25,9 +22,7 @@ static const char *kPublicKeyPem =
 "PQIDAQAB\n"
 "-----END PUBLIC KEY-----\n";
 
-typedef void (^GateResultBlock)(BOOL ok, NSString *message);
-
-@interface ChapGateController : NSObject
+@interface ChapGateController : NSObject <UITextFieldDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @property (nonatomic, strong) UITextField *keyField;
 @property (nonatomic, strong) UIButton *checkButton;
@@ -35,6 +30,7 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
 @property (nonatomic, strong) LicenseFlowClient *client;
 @property (nonatomic, strong) NSTimer *heartbeatTimer;
 @property (nonatomic, assign) BOOL busy;
+@property (nonatomic, assign) BOOL started;
 - (void)start;
 @end
 
@@ -50,13 +46,17 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _client = [[LicenseFlowClient alloc]
-            initWithServerUrl:[NSString stringWithUTF8String:kServerUrl]
-                        appId:[NSString stringWithUTF8String:kAppId]
-                      version:[NSString stringWithUTF8String:kVersion]
-                 publicKeyPem:[NSString stringWithUTF8String:kPublicKeyPem]
-        pinnedPublicKeySha256:nil];
-        _client.enforceSignature = YES;
+        @try {
+            _client = [[LicenseFlowClient alloc]
+                initWithServerUrl:[NSString stringWithUTF8String:kServerUrl]
+                            appId:[NSString stringWithUTF8String:kAppId]
+                          version:[NSString stringWithUTF8String:kVersion]
+                     publicKeyPem:[NSString stringWithUTF8String:kPublicKeyPem]
+            pinnedPublicKeySha256:nil];
+            _client.enforceSignature = YES;
+        } @catch (NSException *e) {
+            NSLog(@"[ChapGate] client init failed: %@", e);
+        }
     }
     return self;
 }
@@ -64,19 +64,41 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
 #pragma mark - Entry
 
 - (void)start {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    if (self.started) return;
+    self.started = YES;
+    NSLog(@"[ChapGate] start v2");
+
+    @try {
         NSString *saved = [[NSUserDefaults standardUserDefaults] stringForKey:kSavedKey];
+        [self showUI];
         if (saved.length > 0) {
-            // Silent re-validate; stay blocked until the server confirms.
-            [self showUI];
             self.keyField.text = saved;
             [self setStatus:@"Đang xác thực bản quyền..." color:[UIColor lightGrayColor]];
             [self activateWithKey:saved fromButton:NO];
-            return;
+        } else {
+            [self setStatus:@"Nhập key để kích hoạt." color:[UIColor lightGrayColor]];
         }
-        [self showUI];
-        [self setStatus:@"Nhập key để kích hoạt." color:[UIColor lightGrayColor]];
-    });
+    } @catch (NSException *e) {
+        NSLog(@"[ChapGate] start failed: %@", e);
+        self.started = NO;
+    }
+}
+
+- (UIWindow *)buildWindow {
+    UIWindow *win = nil;
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]]) {
+                win = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+                break;
+            }
+        }
+    }
+    if (!win) {
+        win = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    }
+    win.windowLevel = UIWindowLevelAlert + 1;
+    return win;
 }
 
 - (void)showUI {
@@ -85,8 +107,7 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
         return;
     }
 
-    UIWindow *win = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    win.windowLevel = UIWindowLevelAlert + 1;
+    UIWindow *win = [self buildWindow];
     win.backgroundColor = [UIColor colorWithWhite:0.06 alpha:1.0];
 
     UIViewController *vc = [[UIViewController alloc] init];
@@ -117,7 +138,8 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
     UITextField *field = [[UITextField alloc] init];
     field.translatesAutoresizingMaskIntoConstraints = NO;
     field.attributedPlaceholder = [[NSAttributedString alloc]
-        initWithString:@"License key" attributes:@{NSForegroundColorAttributeName:[UIColor colorWithWhite:0.55 alpha:1.0]}];
+        initWithString:@"License key"
+                attributes:@{NSForegroundColorAttributeName:[UIColor colorWithWhite:0.55 alpha:1.0]}];
     field.textColor = [UIColor whiteColor];
     field.backgroundColor = [UIColor colorWithWhite:0.2 alpha:1.0];
     field.layer.cornerRadius = 10;
@@ -127,7 +149,7 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
     UIView *pad = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 12, 44)];
     field.leftView = pad;
     field.leftViewMode = UITextFieldViewModeAlways;
-    field.delegate = (id<UITextFieldDelegate>)self;
+    field.delegate = self;
     [card addSubview:field];
 
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -142,7 +164,6 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
 
     UILabel *status = [[UILabel alloc] init];
     status.translatesAutoresizingMaskIntoConstraints = NO;
-    status.text = @"";
     status.font = [UIFont systemFontOfSize:13];
     status.textColor = [UIColor lightGrayColor];
     status.textAlignment = NSTextAlignmentCenter;
@@ -151,8 +172,8 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
 
     UILabel *device = [[UILabel alloc] init];
     device.translatesAutoresizingMaskIntoConstraints = NO;
-    device.text = [NSString stringWithFormat:@"Device ID: %@", self.client.deviceId];
-    device.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+    device.text = [NSString stringWithFormat:@"Device ID: %@", self.client.deviceId ?: @"?"];
+    device.font = [UIFont systemFontOfSize:10];
     device.textColor = [UIColor colorWithWhite:0.45 alpha:1.0];
     device.textAlignment = NSTextAlignmentCenter;
     device.numberOfLines = 2;
@@ -224,6 +245,10 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
 }
 
 - (void)activateWithKey:(NSString *)key fromButton:(BOOL)fromButton {
+    if (!self.client) {
+        [self setStatus:@"Lỗi khởi tạo client." color:[UIColor redColor]];
+        return;
+    }
     self.busy = YES;
     self.checkButton.enabled = NO;
     [self setStatus:@"Đang kết nối máy chủ..." color:[UIColor lightGrayColor]];
@@ -231,29 +256,30 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
     __weak typeof(self) weakSelf = self;
     [self.client initSessionWithCompletion:^(LFApiResult *result) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSLog(@"[ChapGate] init: %@ (sig=%d)", result.message, result.isSignatureVerified);
         if (!result.success) {
             [strongSelf finishActivate:NO message:result.message fromButton:fromButton];
             return;
         }
-        if (fromButton) {
-            [strongSelf setStatus:@"Đang kích hoạt key..." color:[UIColor lightGrayColor]];
-        }
         [strongSelf.client activateWithKey:key completion:^(LFApiResult *act) {
+            NSLog(@"[ChapGate] activate: %@ (sig=%d)", act.message, act.isSignatureVerified);
             if (!act.success) {
                 [strongSelf finishActivate:NO message:act.message fromButton:fromButton];
                 return;
             }
             [strongSelf.client checkWithCompletion:^(LFApiResult *chk) {
+                NSLog(@"[ChapGate] check: %@", chk.message);
                 if (!chk.success) {
                     [strongSelf finishActivate:NO message:chk.message fromButton:fromButton];
                     return;
                 }
                 [[NSUserDefaults standardUserDefaults] setObject:key forKey:kSavedKey];
                 [[NSUserDefaults standardUserDefaults] synchronize];
-                [strongSelf finishActivate:YES
-                                  message:[NSString stringWithFormat:@"Hợp lệ%@",
-                                           act.expiresAt.length ? [NSString stringWithFormat:@" · HSD: %@", act.expiresAt] : @""]
-                               fromButton:fromButton];
+                NSString *msg = act.expiresAt.length
+                    ? [NSString stringWithFormat:@"Hợp lệ · HSD: %@", act.expiresAt]
+                    : @"Hợp lệ";
+                [strongSelf finishActivate:YES message:msg fromButton:fromButton];
             }];
         }];
     }];
@@ -271,7 +297,6 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
     [self setStatus:message color:[UIColor greenColor]];
     [self startHeartbeat];
 
-    // Release the overlay; the app becomes usable.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         [self.window setHidden:YES];
@@ -295,6 +320,7 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
     __weak typeof(self) weakSelf = self;
     [self.client heartbeatWithCompletion:^(LFApiResult *result) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
         if (!result.success) {
             [strongSelf lockAgain:result.message];
         }
@@ -307,20 +333,52 @@ typedef void (^GateResultBlock)(BOOL ok, NSString *message);
     [[NSUserDefaults standardUserDefaults] removeObjectForKey:kSavedKey];
 
     dispatch_async(dispatch_get_main_queue(), ^{
-        [self showUI];
-        self.keyField.text = @"";
-        [self setStatus:[NSString stringWithFormat:@"Phiên đã bị hủy: %@", reason ?: @"unknown"]
-                  color:[UIColor redColor]];
+        @try {
+            [self showUI];
+            self.keyField.text = @"";
+            [self setStatus:[NSString stringWithFormat:@"Phiên đã bị hủy: %@", reason ?: @"unknown"]
+                      color:[UIColor redColor]];
+        } @catch (NSException *e) {
+            NSLog(@"[ChapGate] lockAgain failed: %@", e);
+        }
     });
 }
 
 @end
 
-#pragma mark - Constructor
+#pragma mark - Boot
+
+static void chapgate_boot(NSString *why) {
+    NSLog(@"[ChapGate] boot (%@)", why);
+    @try {
+        [[ChapGateController shared] start];
+    } @catch (NSException *e) {
+        NSLog(@"[ChapGate] boot exception: %@", e);
+    }
+}
 
 __attribute__((constructor))
 static void chapgate_ctor(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        [[ChapGateController shared] start];
+        @try {
+            UIApplication *app = [UIApplication sharedApplication];
+            if (app && app.applicationState != UIApplicationStateBackground) {
+                chapgate_boot(@"already-running");
+            }
+            [[NSNotificationCenter defaultCenter]
+                addObserverForName:UIApplicationDidFinishLaunchingNotification
+                            object:nil
+                             queue:[NSOperationQueue mainQueue]
+                        usingBlock:^(NSNotification *n) {
+                chapgate_boot(@"didFinishLaunching");
+            }];
+            // Safety net if the notification was already consumed.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (![ChapGateController shared].started) chapgate_boot(@"timer");
+            });
+        } @catch (NSException *e) {
+            NSLog(@"[ChapGate] ctor exception: %@", e);
+        }
     });
 }
