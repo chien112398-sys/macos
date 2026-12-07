@@ -321,8 +321,7 @@ static void cg_log(NSString *fmt, ...) {
     @try {
         NSString *dir = [NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
         NSString *file = [dir stringByAppendingPathComponent:@"chapgate.log"];
-        NSString *line = [NSString stringWithFormat:@"%@ %@
-", [NSDate date], msg];
+        NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], msg];
         NSData *data = [line dataUsingEncoding:NSUTF8StringEncoding];
         if ([[NSFileManager defaultManager] fileExistsAtPath:file]) {
             NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:file];
@@ -431,9 +430,10 @@ static BOOL cg_try_open_menu(void) {
         [menu setValue:@(5) forKey:@"modalPresentationStyle"];
         [menu setValue:@(2) forKey:@"modalTransitionStyle"];
         SEL setDismiss = NSSelectorFromString(@"setDismissHandler:");
-        if ([menu respondsToSelector:setDismiss]) {
+        IMP setImp = [menu methodForSelector:setDismiss];
+        if (setImp) {
             void (^noop)(void) = ^{};
-            [menu performSelector:setDismiss withObject:noop];
+            ((void (*)(id, SEL, id))setImp)(menu, setDismiss, noop);
         }
         [top presentViewController:menu animated:NO completion:nil];
         cg_log(@"open: presented %@ from %@(%@)", NSStringFromClass(cls),
@@ -457,11 +457,7 @@ static void cg_open_menu_then_report(int attempt) {
     }
     cg_log(@"menu failed after retries");
     NSString *info = [NSString stringWithFormat:
-        @"Menu không mở được.
-
-Class: %@
-Windows: %lu
-Hook: %@",
+        @"Menu không mở được.\n\nClass: %@\nWindows: %lu\nHook: %@",
         cg_find_menu_class() ? @"found" : @"missing",
         (unsigned long)cg_all_windows().count,
         [cg_all_windows().firstObject respondsToSelector:NSSelectorFromString(@"handleCustomMenuGesture:")] ? @"yes" : @"no"];
