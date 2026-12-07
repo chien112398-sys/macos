@@ -302,7 +302,74 @@ static const char *kPublicKeyPem =
                    dispatch_get_main_queue(), ^{
         [self.window setHidden:YES];
         self.window = nil;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            cg_open_menu();
+        });
     });
+}
+
+#pragma mark - Mod menu
+
+static UIViewController *cg_top_vc(void) {
+    UIWindow *win = nil;
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                if (w.isKeyWindow) { win = w; break; }
+            }
+            if (win) break;
+        }
+    }
+    if (!win) {
+        win = [UIApplication sharedApplication].keyWindow;
+    }
+    UIViewController *vc = win.rootViewController;
+    while (vc.presentedViewController) vc = vc.presentedViewController;
+    return vc;
+}
+
+static BOOL cg_menu_presented(void) {
+    UIViewController *vc = cg_top_vc();
+    NSString *n = NSStringFromClass([vc class]);
+    return [n containsString:@"CustomMenuController"];
+}
+
+static void cg_open_menu(void) {
+    @try {
+        if (cg_menu_presented()) {
+            NSLog(@"[ChapGate] menu already visible");
+            return;
+        }
+        Class cls = NSClassFromString(@"CustomMenuController");
+        if (!cls) {
+            NSLog(@"[ChapGate] CustomMenuController not found; use 4-finger hold");
+            return;
+        }
+        UIViewController *top = cg_top_vc();
+        if (!top) {
+            NSLog(@"[ChapGate] no top view controller");
+            return;
+        }
+        id menu = [[cls alloc] init];
+        [menu setValue:@(5) forKey:@"modalPresentationStyle"];
+        [menu setValue:@(2) forKey:@"modalTransitionStyle"];
+        SEL setDismiss = NSSelectorFromString(@"setDismissHandler:");
+        if ([menu respondsToSelector:setDismiss]) {
+            void (^noop)(void) = ^{};
+            NSMethodSignature *sig = [menu methodSignatureForSelector:setDismiss];
+            NSInvocation *inv = [NSInvocation invocationWithMethodSignature:sig];
+            [inv setTarget:menu];
+            [inv setSelector:setDismiss];
+            [inv setArgument:&noop atIndex:2];
+            [inv invoke];
+        }
+        [top presentViewController:menu animated:NO completion:nil];
+        NSLog(@"[ChapGate] CustomMenuController presented from %@", NSStringFromClass([top class]));
+    } @catch (NSException *e) {
+        NSLog(@"[ChapGate] open menu failed: %@", e);
+    }
 }
 
 #pragma mark - Heartbeat
