@@ -1,12 +1,10 @@
 name: Build ChapGate dylib and IPA
 
-# Builds ChapGate.dylib (arm64 iOS 13+) and, if an IPA is provided via
-# workflow input (URL or base64), injects the dylib into it.
 on:
   workflow_dispatch:
     inputs:
       ipa_url:
-        description: "URL to the .ipa to inject (optional, leave empty for dylib only)"
+        description: "URL to the .ipa to inject (optional)"
         required: false
         default: ""
 
@@ -34,8 +32,22 @@ jobs:
             sdk/Security/LFAntiTamper.m \
             sdk/Security/LFMemoryGuard.m
           lipo -info ChapGate.dylib
-          otool -L ChapGate.dylib | head -20
-          shasum -a 256 ChapGate.dylib
+
+      - name: Build HelloGate.dylib (injection smoke test)
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 -dynamiclib -fobjc-arc \
+            -isysroot "$SDK" -mios-version-min=13.0 \
+            -framework Foundation -framework UIKit \
+            -install_name @executable_path/Frameworks/HelloGate.dylib \
+            -o HelloGate.dylib src/HelloGate.m
+          lipo -info HelloGate.dylib
+
+      - name: Ad-hoc codesign dylibs
+        run: |
+          codesign -f -s - ChapGate.dylib
+          codesign -f -s - HelloGate.dylib
 
       - name: Download and inject IPA (optional)
         if: ${{ inputs.ipa_url != '' }}
@@ -43,13 +55,16 @@ jobs:
           set -euo pipefail
           curl -L --fail -o input.ipa "${{ inputs.ipa_url }}"
           python3 tools/inject_dylib.py input.ipa ChapToPro_AuthMerged.ipa ChapGate.dylib
-          shasum -a 256 ChapToPro_AuthMerged.ipa
-        shell: bash
+
+      - name: Hashes
+        run: |
+          shasum -a 256 ChapGate.dylib HelloGate.dylib || true
 
       - uses: actions/upload-artifact@v4
         with:
           name: build-output
           path: |
             ChapGate.dylib
+            HelloGate.dylib
             ChapToPro_AuthMerged.ipa
           if-no-files-found: warn
