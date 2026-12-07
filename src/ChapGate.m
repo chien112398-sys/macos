@@ -4,6 +4,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#import <objc/runtime.h>
 #import "LicenseFlowClient.h"
 
 static NSString *const kSavedKey = @"chapgate.license.key";
