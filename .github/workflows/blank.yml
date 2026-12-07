@@ -1,0 +1,46 @@
+name: Build macOS / iOS
+
+# 1. Điều kiện kích hoạt
+on:
+  workflow_dispatch: # Cho phép bấm nút chạy thủ công trên web bất cứ lúc nào
+
+jobs:
+  build-job:
+    # 2. Chọn hệ điều hành máy ảo
+    runs-on: macos-latest # Chạy macOS trên chip Apple Silicon (ARM64)
+
+    steps:
+      # Bước 1: Kéo toàn bộ code từ Repo vào máy ảo macOS
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      # Bước 2: Kiểm tra môi trường Xcode & macOS
+      - name: Check environment
+        run: |
+          sw_vers
+          xcodebuild -version
+
+      # Bước 3: Biên dịch dự án (Ví dụ: Build Xcode ra file .ipa không cần tài khoản Dev trả phí)
+      - name: Build Unsigned IPA
+        run: |
+          # Thay TenProject.xcodeproj và TenScheme bằng tên thật trong source của bạn
+          xcodebuild -project TenProject.xcodeproj \
+            -scheme TenScheme \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+          # Đóng gói thư mục .app thành file .ipa
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/*.app Payload/
+          zip -r App_Unsigned.ipa Payload
+
+      # Bước 4: Đưa file thành phẩm lên mục tải về của GitHub
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-output
+          path: App_Unsigned.ipa # Đường dẫn tới file hoặc thư mục bạn muốn tải về
