@@ -14,7 +14,7 @@ jobs:
           set -euo pipefail
           SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           xcrun --sdk iphoneos clang -arch arm64 -arch arm64e -dynamiclib -fobjc-arc \
-            -isysroot "$SDK" -mios-version-min=14.0 \
+            -isysroot "$SDK" -mios-version-min=13.0 \
             -framework Foundation -framework UIKit \
             -install_name @executable_path/Frameworks/FFBTUnlock.dylib \
             -o FFBTUnlock.dylib src/FFBTUnlock.m

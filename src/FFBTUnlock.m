@@ -26,6 +26,13 @@ static void FFSetBool(id obj, const char *name, BOOL v) {
     *(BOOL *)((uint8_t *)(__bridge void *)obj + off) = v;
 }
 
+static BOOL FFIsHUDHost(void) {
+    for (NSString *a in [[NSProcessInfo processInfo] arguments]) {
+        if ([a isEqualToString:@"-hud"]) return YES;
+    }
+    return NO;
+}
+
 static id FFGate(void) {
     Class c = objc_getClass("OBF_SK92E1B48");
     if (!c) return nil;
@@ -44,8 +51,15 @@ static void FFAttempt(void) {
         id gate = FFGate();
         if (!gate) return;
 
-        /* mark the gate's finalization flag before asking it to finish */
-        FFSetBool(gate, "_OBFP_ID67A3B4", YES);
+        static const char *stateFlags[] = {
+            "_OBFP_LP28D2ED", "_OBFP_LT29E1FE", "_OBFP_LD30F0AF", "_OBFP_LM31A9B0",
+            "_OBFP_SM34D6E3", "_OBFP_SE35E5F4", "_OBFP_SF36F4A5", "_OBFP_AR41E9FA",
+            "_OBFP_IP42F8AB", "_OBFP_HE43A7BC", "_OBFP_DM48F2A1", "_OBFP_ID67A3B4",
+            "_OBFP_TR75C5DC", "_OBFP_HN76D4ED"
+        };
+        for (unsigned i = 0; i < sizeof(stateFlags) / sizeof(stateFlags[0]); i++) {
+            FFSetBool(gate, stateFlags[i], YES);
+        }
 
         /* hide gate overlay windows and detach its root view */
         for (int i = 0; i < 2; i++) {
@@ -117,6 +131,7 @@ static void FFAttempt(void) {
 }
 
 __attribute__((constructor)) static void FFBTUnlockInit(void) {
+    if (FFIsHUDHost()) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         __block NSTimer *timer = nil;
         timer = [NSTimer scheduledTimerWithTimeInterval:0.7 repeats:YES block:^(NSTimer *t) {
