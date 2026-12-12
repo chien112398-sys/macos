@@ -1,0 +1,28 @@
+name: Build FFBT unlock dylib
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build FFBTUnlock.dylib
+        run: |
+          set -euo pipefail
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun --sdk iphoneos clang -arch arm64 -arch arm64e -dynamiclib -fobjc-arc \
+            -isysroot "$SDK" -mios-version-min=14.0 \
+            -framework Foundation -framework UIKit \
+            -install_name @executable_path/Frameworks/FFBTUnlock.dylib \
+            -o FFBTUnlock.dylib src/FFBTUnlock.m
+          codesign -f -s - FFBTUnlock.dylib || true
+          lipo -info FFBTUnlock.dylib
+          shasum -a 256 FFBTUnlock.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffbt-unlock
+          path: FFBTUnlock.dylib
